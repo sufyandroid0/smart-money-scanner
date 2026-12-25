@@ -178,7 +178,9 @@ class HeliusAdapter:
         # answer pauses every thread, not just the one that got it.
         self._gate = threading.Lock()
         self._next_ok = 0.0
-        self._min_gap = float(os.getenv("HELIUS_MIN_GAP", "0.2"))
+        self.refused = 0          # "too many requests" answers this scan
+        # 0.125 s = 8 requests a second (Helius free plan allows 10).
+        self._min_gap = float(os.getenv("HELIUS_MIN_GAP", "0.125"))
 
     # ------------------------------------------------------------ RPC
     def _wait_turn(self):
@@ -216,6 +218,8 @@ class HeliusAdapter:
                     wait = float(response.headers.get("retry-after") or 0)
                 except ValueError:
                     wait = 0
+                with self._count_lock:
+                    self.refused += 1
                 self._pause_all(max(wait, min(2 ** attempt, 30)))
                 continue
             response.raise_for_status()

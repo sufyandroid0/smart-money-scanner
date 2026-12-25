@@ -42,7 +42,7 @@ class Settings(BaseSettings):
     alert_timezone: str = "Asia/Karachi"
     scan_max_transactions: int = 25
     # Wallets downloaded at the same time (24 Dec 2026). 1 = old one-by-one way.
-    scan_workers: int = 4
+    scan_workers: int = 10
     scan_time_window: str = "365d"
     min_purchase_usd: float = 1495.0
     max_trace_hops: int = 5

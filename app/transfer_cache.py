@@ -177,7 +177,8 @@ class CachedArkhamAdapter:
         """What this scan used from the data provider."""
         if self._is_helius():
             return {"provider": "helius", "requests": self._api.requests,
-                    "credits": self._api.credits, "quiet_wallets_skipped": self.quiet_skipped}
+                    "credits": self._api.credits, "quiet_wallets_skipped": self.quiet_skipped,
+                    "refused": getattr(self._api, "refused", 0)}
         if self.uses_helius():
             return {"provider": "helius", "requests": 0, "credits": 0}
         return {"provider": "arkham", "requests": sum(self.calls.values()),
