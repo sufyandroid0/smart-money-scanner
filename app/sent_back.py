@@ -2,16 +2,16 @@
 
 Added 23 Dec 2026 at the owner's request.
 
-A wallet counts as linked only if the bot already follows it as STRONG or
-MEDIUM for that trader (it received $1,000+ that started at the trader,
-directly or through hops). So a funder or airdropper - a wallet that only
+A wallet counts as linked only if the bot follows it for that trader (it
+received at least MIN_LINK_USD that started at the trader, directly or through
+hops). So a funder or airdropper - a wallet that only
 sends to the trader and never received money from them - is never linked and
 never alerts (owner's choice: no alert for those).
 
 Rules
 - Only tokens: SOL, stablecoins and the other base coins are skipped
   (same list as buy alerts).
-- Value must be at least min_usd ($1,495). Meme-token transfers carry no USD
+- Value must be at least min_usd (MIN_PURCHASE_USD). Meme-token transfers carry no USD
   value in the saved data, so the value is amount x the token's price now on
   DexScreener. Tokens with no price are skipped (logged, no alert).
 - Each transfer is checked once (table sent_back_seen).
@@ -22,9 +22,9 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
+from app.config import settings
 from app.transaction_purchase_detector import BASE_MINTS, BASE_SYMBOLS
 
-LINK_MIN_USD = 1000.0       # STRONG/MEDIUM, as everywhere else in the bot
 
 
 def _owner(side: dict | None) -> str | None:
@@ -49,7 +49,7 @@ def find_sent_back(db_path: str, since: datetime, min_usd: float, offline: bool 
         links = {a: (usd, hop) for a, usd, hop in db.execute(
             "select to_address, coalesce(sum(amount_usd),0), min(hop_depth) from wallet_relationships "
             "where source_wallet=? and chain='solana' group by to_address "
-            "having coalesce(sum(amount_usd),0) >= ?", (src, LINK_MIN_USD))}
+            "having coalesce(sum(amount_usd),0) >= ?", (src, settings.min_link_usd))}
         links.pop(src, None)
         if followed is not None:
             links = {a: v for a, v in links.items() if a in followed}
@@ -92,7 +92,7 @@ def find_sent_back(db_path: str, since: datetime, min_usd: float, offline: bool 
                 "source_wallet": src, "sender": sender, "token_address": mint,
                 "token_symbol": info.get("symbol") or sym or None, "token_amount": amount,
                 "usd": round(usd, 2), "transaction_hash": tx,
-                "link": {"strength": "STRONG" if link_usd >= 10000 else "MEDIUM",
+                "link": {"strength": "STRONG" if link_usd >= 10000 else "MEDIUM" if link_usd >= 1000 else "WEAK",
                          "hop": hop, "usd_from_trader": round(link_usd, 2)},
             })
     db.commit()

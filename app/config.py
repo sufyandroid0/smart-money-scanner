@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     notify_new_wallets: bool = False
     # Only linked wallets that received at least this much source money
     # (default $1,495; labels: STRONG >= $10,000, MEDIUM >= $1,000).
-    min_link_usd: float = 1495.0
+    min_link_usd: float = 745.0
     # Wallets never followed (comma-separated), e.g. suspected pump-and-dump
     # or bundler wallets.
     excluded_wallets: str = ""
@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     # Wallets downloaded at the same time (24 Dec 2026). 1 = old one-by-one way.
     scan_workers: int = 10
     scan_time_window: str = "365d"
-    min_purchase_usd: float = 1495.0
+    min_purchase_usd: float = 745.0
     max_trace_hops: int = 5
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

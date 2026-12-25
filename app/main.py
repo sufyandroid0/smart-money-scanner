@@ -474,10 +474,7 @@ async def monitor_scan(payload: dict | None = None, db: Session = Depends(get_db
                          "usd": c.get("total_spend_usd"), "token_symbol": c.get("token_symbol")}
                         for c in report.get("recent_purchases", [])]
             gb.record(sol_buys + report.get("evm", {}).get("recent_buys", []))
-            start = _parse_datetime(payload.get("alerts_start_from") or settings.alerts_start_from)
-            if start is not None and start.tzinfo is None:
-                start = start.replace(tzinfo=timezone.utc)
-            for g in gb.find(not_before=start):
+            for g in gb.find():
                 group_messages.append((g, _group_text(g, names)))
         except Exception as exc:
             report.setdefault("cache_warnings", []).append(f"group-buy check failed: {exc}")

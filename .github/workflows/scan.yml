@@ -42,6 +42,12 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       # Owner's choice 23 Dec 2026: follow linked wallets up to 5 hops (was 7). Overrides BOT_ENV.
       MAX_TRACE_HOPS: "5"
+      # Owner's choice 25 Dec 2026: $745 instead of $1,495, for alerts and for linked wallets.
+      # These win over the values in BOT_ENV. Buys before ALERTS_START_FROM never alert, so
+      # lowering the limit does not send dozens of old buys.
+      MIN_PURCHASE_USD: "745"
+      MIN_LINK_USD: "745"
+      ALERTS_START_FROM: "2026-12-25T15:17:00Z"
     steps:
       - name: Check settings
         id: check
