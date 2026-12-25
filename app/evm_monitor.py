@@ -87,31 +87,114 @@ REAL_MONEY = {
     "robinhood": {"0x5fc5360d0400a0fd4f2af552add042d716f1d168": "USD", "0x0bd7d308f8e1639fab988df18a8011f41eacad73": "ETH"},
 }
 NATIVE_UNIT = {"ethereum": "ETH", "base": "ETH", "bnb": "BNB", "robinhood": "ETH"}
-_price_cache: dict = {}
+# ---- ETH / BNB / BTC prices ------------------------------------------------
+# Hourly prices are saved in the bot's database (evm_unit_prices) and never asked for
+# twice (25 Dec 2026). Before, every scan asked Alchemy for hundreds of old hours again;
+# its free limit is 300 price requests an hour, so most were refused.
+PRICE_UNITS = ("ETH", "BNB", "BTC")
+PRICE_CHUNK = timedelta(days=28)      # one request covers up to this much history
+_HOUR = timedelta(hours=1)
+_LIVE_TOKEN = {"ETH": ("ethereum", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"),
+               "BNB": ("bsc", "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c"),
+               "BTC": ("base", "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf")}
+_prices: dict = {}                    # unit -> {hour (UTC datetime): usd}
+_live: dict = {}                      # unit -> current usd (DexScreener), asked once per scan
 
 
-def _unit_price(unit: str, when: datetime, alchemy_key: str, offline: bool) -> float | None:
-    """USD price of ETH/BNB/BTC around a time (Alchemy Prices API). None = unknown."""
-    if unit == "USD":
-        return 1.0
-    hour = when.replace(minute=0, second=0, microsecond=0)
-    k = (unit, hour)
-    if k in _price_cache:
-        return _price_cache[k]
-    price = None
-    if not offline and alchemy_key:
+def _hour(t: datetime) -> datetime:
+    return t.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+
+
+def _iso(t: datetime) -> str:
+    return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load_prices(db_path: str, alchemy_key: str, oldest: datetime, offline: bool = False) -> list[str]:
+    """Load saved hourly prices and download only the hours that are missing at either
+    end. Returns error texts; a failed download is simply tried again next scan."""
+    _prices.clear()
+    _live.clear()
+    errors = []
+    db = sqlite3.connect(db_path)
+    try:
+        db.execute("create table if not exists evm_unit_prices (unit text, hour text, usd real, "
+                   "primary key (unit, hour))")
+        for unit, hour, usd in db.execute("select unit, hour, usd from evm_unit_prices"):
+            _prices.setdefault(unit, {})[datetime.fromisoformat(hour)] = usd
+        if offline or not alchemy_key:
+            return errors
+        import httpx
+        now, first = datetime.now(timezone.utc), _hour(oldest) - _HOUR
+        for unit in PRICE_UNITS:
+            have = _prices.setdefault(unit, {})
+            spans = []                # (start, end), newest part first
+            if have:
+                if max(have) < _hour(now):
+                    spans.append((max(have), now))
+                if min(have) > first + _HOUR:
+                    spans.append((first, min(have)))
+            else:
+                spans.append((first, now))
+            for start, end in spans:
+                while end > start:
+                    lo = max(start, end - PRICE_CHUNK)
+                    try:
+                        r = httpx.post(f"https://api.g.alchemy.com/prices/v1/{alchemy_key}/tokens/historical",
+                                       json={"symbol": unit, "startTime": _iso(lo), "endTime": _iso(end),
+                                             "interval": "1h"}, timeout=60)
+                        if r.status_code != 200:
+                            errors.append(f"{unit} prices: HTTP {r.status_code}")
+                            break     # keep saved hours in one unbroken block
+                        got = {_hour(datetime.fromisoformat(x["timestamp"].replace("Z", "+00:00"))): float(x["value"])
+                               for x in r.json().get("data", []) if x.get("value")}
+                    except Exception as exc:
+                        errors.append(f"{unit} prices: {type(exc).__name__}")
+                        break
+                    if not got:
+                        break
+                    have.update(got)
+                    db.executemany("insert or replace into evm_unit_prices values (?,?,?)",
+                                   [(unit, h.isoformat(), v) for h, v in got.items()])
+                    db.commit()
+                    end = lo
+    finally:
+        db.close()
+    return errors
+
+
+def _live_price(unit: str) -> float | None:
+    """Current price from DexScreener: only for very recent buys with no hourly price yet."""
+    if unit not in _live:
+        _live[unit] = None
         import httpx
         try:
-            r = httpx.post(f"https://api.g.alchemy.com/prices/v1/{alchemy_key}/tokens/historical", json={
-                "symbol": unit, "startTime": (hour - timedelta(hours=1)).isoformat().replace("+00:00", "Z"),
-                "endTime": (hour + timedelta(hours=1)).isoformat().replace("+00:00", "Z"), "interval": "1h"},
-                timeout=60).json()
-            pts = [float(x["value"]) for x in r.get("data", []) if x.get("value")]
-            price = sum(pts) / len(pts) if pts else None
+            chain, addr = _LIVE_TOKEN[unit]
+            pairs = [p for p in httpx.get(f"https://api.dexscreener.com/tokens/v1/{chain}/{addr}", timeout=20).json()
+                     if p["baseToken"]["address"].lower() == addr and p.get("priceUsd")]
+            best = max(pairs, key=lambda p: float((p.get("liquidity") or {}).get("usd") or 0))
+            _live[unit] = float(best["priceUsd"])
         except Exception:
-            price = None
-    _price_cache[k] = price
-    return price
+            pass
+    return _live[unit]
+
+
+def _unit_price(unit: str, when: datetime, offline: bool = False) -> float | None:
+    """USD price of ETH/BNB/BTC around a time: average of the saved hourly prices within
+    an hour either side, else the nearest one within 3 hours, else (very recent) the live
+    price. None = unknown."""
+    if unit == "USD":
+        return 1.0
+    hour, have = _hour(when), _prices.get(unit, {})
+    pts = [have[h] for h in (hour - _HOUR, hour, hour + _HOUR) if h in have]
+    if pts:
+        return sum(pts) / len(pts)
+    for gap in (2, 3):
+        for h in (hour - gap * _HOUR, hour + gap * _HOUR):
+            if h in have:
+                return have[h]
+    if not offline and datetime.now(timezone.utc) - when < 3 * _HOUR:
+        return _live_price(unit)
+    return None
 
 
 def _money_unit(t: dict) -> str | None:
@@ -147,13 +230,13 @@ def linked_wallet_swaps(ev, wallet: dict, since: datetime, alchemy_key: str, off
         when = min(t["time"] for t in uniq)
         usd, missing = 0.0, False
         for t in paid:
-            pr = _unit_price(_money_unit(t), when, alchemy_key, offline)
+            pr = _unit_price(_money_unit(t), when, offline)
             if pr is None:
                 missing = True
             else:
                 usd += float(t.get("value") or 0) * pr
         for t in back:  # change/refund returned in the same tx
-            pr = _unit_price(_money_unit(t), when, alchemy_key, offline)
+            pr = _unit_price(_money_unit(t), when, offline)
             if pr is not None:
                 usd -= float(t.get("value") or 0) * pr
         info = {"wallet": addr, "chain": chain, "tx": tx, "time": when, "usd": round(usd, 2)}
@@ -236,6 +319,9 @@ def scan_evm(db_path: str, alchemy_key: str, alerts_start: datetime | None, min_
     fomo_cache: dict = {}
     report = {"alerts": [], "historical_purchases": [], "on_hold": [], "bridge_only": [],
               "traders": [], "errors": []}
+    # Prices for every saved transfer (link-finding looks at the whole history).
+    oldest = db.execute("select min(block_time) from evm_transfers").fetchone()[0]
+    report["errors"] += load_prices(db_path, alchemy_key, min(_t(oldest), since) if oldest else since, offline)
 
     for trader in cfg.get("traders", []):
         name, sol, evm = trader["name"], trader.get("solana"), trader["evm"].lower()
@@ -379,7 +465,7 @@ def scan_evm(db_path: str, alchemy_key: str, alerts_start: datetime | None, min_
         untraced = [b for b in report["bridge_only"] if b.get("note", "").startswith("nothing")]
         untraced += linked_untraced
         try:
-            res = finder.run(cfg, untraced, lambda unit, when: _unit_price(unit, when, alchemy_key, offline))
+            res = finder.run(cfg, untraced, lambda unit, when: _unit_price(unit, when, offline))
             report["new_linked_wallets"] = res["new_links"]
             report["link_skipped"] = res["skipped"]
         except Exception as exc:

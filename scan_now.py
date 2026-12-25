@@ -245,7 +245,8 @@ def main():
           f"data used: {report.get('api_usage')} | "
           f"wallets followed: {len(report['watched_wallets'])} | "
           f"new alerts: {report['alerts_saved']} | telegram sent: {report['telegram_sent']} | "
-          f"seconds: {report.get('phase_seconds')}")
+          f"seconds: {report.get('phase_seconds')} | "
+          f"EVM problems: {len((report.get('evm') or {}).get('errors') or [])}")
     if report.get("solana_error"):
         print("  Solana skipped: Helius credits used up (EVM still scanned)")
     print(f"  replay: {report.get('scan_mode', 'full')}"
