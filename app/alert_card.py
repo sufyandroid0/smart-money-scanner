@@ -1,0 +1,226 @@
+"""Buy alerts as a picture card + short summary + buttons (owner request 24 Dec 2026,
+styled like the copyfomo alerts).
+
+card(alert, names) -> (png_bytes | None, caption_html, buttons)
+The caller sends it with telegram.send_card(); if the picture can't be made,
+the same caption is sent as a normal text message.
+"""
+from __future__ import annotations
+
+import html
+import io
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from app.config import settings
+
+CHAIN_NAME = {"solana": "solana", "ethereum": "ethereum", "base": "base", "bnb": "bnb chain",
+              "robinhood": "robinhood"}
+# Own look (not copyfomo's blue): dark charcoal card, accent colour per chain.
+CARD_BG = (16, 20, 24)
+CHAIN_COLOR = {"solana": (20, 241, 149), "ethereum": (176, 148, 255), "base": (0, 210, 255),
+               "bnb": (240, 185, 11), "robinhood": (204, 255, 0)}
+GMGN = {"solana": "sol", "ethereum": "eth", "base": "base", "bnb": "bsc", "robinhood": "robinhood"}
+# Real platform logos: own custom emoji pack
+# (made 24 Dec 2026 from each site's own icon). Shown only if the bot owner has
+# Telegram Premium. Turned off 24 Dec 2026 (no Premium): add "icon": LOGO[...] to a button to use.
+LOGO = {"fomo": "5866123885438574933", "dex": "5866443843322269688", "gmgn": "5866405991775478426"}
+TX_URL = {"solana": "https://solscan.io/tx/", "ethereum": "https://etherscan.io/tx/",
+          "base": "https://basescan.org/tx/", "bnb": "https://bscscan.com/tx/"}
+
+
+def _short_money(v) -> str:
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return "?"
+    for unit, div in (("b", 1e9), ("m", 1e6), ("k", 1e3)):
+        if abs(v) >= div:
+            return f"${v / div:.2f}".rstrip("0").rstrip(".") + unit
+    return f"${v:,.0f}"
+
+
+def _price(p) -> str:
+    try:
+        p = float(p)
+    except (TypeError, ValueError):
+        return "?"
+    if p >= 1:
+        return f"${p:,.2f}"
+    s = f"{p:.12f}".rstrip("0")
+    head, dec = s.split(".")
+    zeros = len(dec) - len(dec.lstrip("0"))
+    return f"${head}.{dec[:zeros + 3]}"
+
+
+def _when(ts):
+    try:
+        t = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None, None
+    zone = settings.alert_timezone or "UTC"
+    try:
+        local = t.astimezone(ZoneInfo(zone)).strftime("%d %b %H:%M")
+        label = "PKT" if zone == "Asia/Karachi" else zone
+    except Exception:
+        local, label = t.strftime("%d %b %H:%M"), "UTC"
+    return t, f"{local} {label}"
+
+
+def _ago(t):
+    mins = (datetime.now(timezone.utc) - t).total_seconds() / 60
+    if mins < 60:
+        return None
+    return f"{mins / 60:.0f}h ago" if mins < 48 * 60 else f"{mins / 1440:.0f}d ago"
+
+
+def _fields(alert, names):
+    chain = alert.get("chain", "solana")
+    kind = alert.get("alert_type")
+    src = alert.get("source_wallet")
+    trader = (alert.get("source_name") or names.get(src) or alert.get("trader")
+              or (src[:4] + "…" + src[-4:] if src else "Trader"))
+    trader = str(trader).replace(" (Fomo)", "").replace(" (name unknown)", "").replace(" (Arkham label)", "")
+    buyer = alert.get("buyer_address") or src
+    if kind == "source_wallet":
+        via = "own wallet"
+    elif kind == "cross_chain":
+        via = "own EVM wallet (Fomo, paid from Solana)"
+    elif kind == "evm_linked":
+        link = alert.get("link") or {}
+        via = f"linked EVM wallet ({link.get('strength', '?')}, hop {link.get('hop', 1)})"
+    else:
+        link = alert.get("link") or {}
+        bname = alert.get("buyer_name") or names.get(buyer)
+        who = bname or (buyer[:4] + "…" + buyer[-4:])
+        via = f"linked wallet {who} (hop {alert.get('hop_depth', '?')}" + \
+              (f", {link['strength']}" if isinstance(link, dict) and link.get("strength") else "") + ")"
+    size = alert.get("total_spend_usd") or alert.get("purchase_usd")
+    return chain, trader, buyer, via, size
+
+
+def card(alert, names):
+    from app.token_info import token_details
+    chain, trader, buyer, via, size = _fields(alert, names)
+    ca = alert["token_address"]
+    info = {}
+    try:
+        info = token_details(chain, ca) or {}
+    except Exception:
+        pass
+    symbol = alert.get("token_symbol") or info.get("symbol") or "Unknown"
+    t, when = _when(alert.get("timestamp"))
+    ago = _ago(t) if t else None
+    e = html.escape
+    # Symbol and full name each in a tap-to-copy box: ZSHIB (Anonymous Shiba)
+    name = info.get("name")
+    head = f"<b>{e(trader)}</b> bought <code>{e(symbol)}</code>"
+    if name and name.strip() and name.strip() != symbol:
+        head += f" (<code>{e(name.strip())}</code>)"
+    lines = [head]
+    rows = [("size", _short_money(size)),
+            ("price", _price(info.get("price_usd")) + " (now)" if info.get("price_usd") else None),
+            ("mcap", _short_money(info.get("market_cap")) if info.get("market_cap") else None),
+            ("liq", _short_money(info.get("liquidity")) if info.get("liquidity") else None),
+            ("age", info.get("age")),
+            ("pair", f"{symbol}/{info['quote']}" if info.get("quote") else None),
+            ("chain", CHAIN_NAME.get(chain, chain)),
+            ("via", via),
+            ("time", (when or "?") + (f" ({ago} — late)" if ago else ""))]
+    rows = [(k, v) for k, v in rows if v]
+    for i, (k, v) in enumerate(rows):
+        lines.append(f"{'└' if i == len(rows) - 1 else '├'} {k}: <b>{e(str(v))}</b>")
+    lines.append("")
+    lines.append(f"<code>{e(ca)}</code>")
+    caption = "\n".join(lines)
+
+    links = info.get("links") or {}
+    g = GMGN.get(chain)
+    tx = alert.get("explorer") or (TX_URL.get(chain, "") + alert["transaction_hash"] if chain in TX_URL else None)
+    # Row 1: fomo, dexscreener, gmgn. Row 2: everything else (owner's order, 24 Dec 2026).
+    top = []
+    if links.get("Fomo"):
+        top.append({"text": "♾️ fomo", "url": links["Fomo"]})
+    if links.get("DexScreener"):
+        top.append({"text": "📈 dexscreener", "url": links["DexScreener"]})
+    if g:
+        top.append({"text": "🐸 gmgn", "url": f"https://gmgn.ai/{g}/token/{ca}"})
+    rest = [{"text": "𝕏", "url": f"https://x.com/search?q={ca}"}]
+    if g and buyer:
+        rest.append({"text": "👛 buyer wallet", "url": f"https://gmgn.ai/{g}/address/{buyer}"})
+    if tx:
+        rest.append({"text": "🧾 tx", "url": tx})
+    buttons = [r for r in (top, rest) if r]
+
+    png = None
+    try:
+        note = None if alert.get("alert_type") == "source_wallet" else "via " + via.split(" (")[0]
+        png = banner(trader, symbol, chain, info.get("image"), note)
+    except Exception:
+        png = None
+    return png, caption, buttons
+
+
+def _font(size, bold=True):
+    from PIL import ImageFont
+    for path in ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                 "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"):
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size=size)
+
+
+def banner(trader, symbol, chain, logo_url=None, note=None) -> bytes:
+    from PIL import Image, ImageDraw
+    W, H = 960, 420
+    accent = CHAIN_COLOR.get(chain, (20, 241, 149))
+    img = Image.new("RGB", (W, H), CARD_BG)
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, 0, 14, H), fill=accent)
+    d.text((48, 36), "smart money monitor", font=_font(26), fill=accent)
+
+    def fit(text, start, max_w):
+        size = start
+        while size > 28 and d.textlength(text, font=_font(size)) > max_w:
+            size -= 4
+        return _font(size)
+
+    max_w = W - 48 - 380
+    f1 = fit(trader, 76, max_w)
+    d.text((48, 120), trader, font=f1, fill=(255, 255, 255))
+    line2 = f"bought {symbol}"
+    f2 = fit(line2, 64, max_w)
+    d.text((48, 120 + f1.size + 18), line2, font=f2, fill=accent)
+
+    if note:
+        d.text((48, H - 70), note, font=_font(26, bold=False), fill=(170, 178, 186))
+    cx, cy, r = W - 190, H // 2, 140
+    d.ellipse((cx - r - 8, cy - r - 8, cx + r + 8, cy + r + 8), fill=accent)
+    logo = None
+    if logo_url:
+        try:
+            resp = httpx.get(logo_url, timeout=10)
+            if resp.status_code == 200:
+                logo = Image.open(io.BytesIO(resp.content)).convert("RGB").resize((2 * r, 2 * r))
+        except Exception:
+            logo = None
+    if logo is not None:
+        mask = Image.new("L", (2 * r, 2 * r), 0)
+        ImageDraw.Draw(mask).ellipse((0, 0, 2 * r, 2 * r), fill=255)
+        img.paste(logo, (cx - r, cy - r), mask)
+    else:
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(34, 40, 46))
+        tag = (symbol or "?")[:4].upper()
+        f = fit(tag, 90, 2 * r - 40)
+        tw = d.textlength(tag, font=f)
+        d.text((cx - tw / 2, cy - f.size / 2 - 6), tag, font=f, fill=(255, 255, 255))
+    out = io.BytesIO()
+    img.save(out, "PNG")
+    return out.getvalue()

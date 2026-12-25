@@ -1,0 +1,22 @@
+.env
+*.db
+*.db-journal
+*.db.gz
+*.tar.gz
+cache/
+logs/
+__pycache__/
+*.pyc
+.venv/
+
+# Private: kept only inside the locked saved history (repo is public)
+HANDOVER.md
+evm_sources.json
+sources_to_add.json
+known_labels.json
+app/known_labels.json
+smart_money.db
+state*.tar.gz*
+cache/
+.env
+CHANGES.txt
