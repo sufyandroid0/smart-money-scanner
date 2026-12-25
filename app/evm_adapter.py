@@ -15,6 +15,8 @@ import threading
 
 import httpx
 
+from app.speed import SpeedGate
+
 CHAINS = {
     "ethereum": "eth-mainnet",
     "base": "base-mainnet",
@@ -55,18 +57,21 @@ class EvmAdapter:
         self.requests = 0
         self.client = httpx.Client(timeout=90, limits=httpx.Limits(max_connections=20))
         self._lock = threading.Lock()
+        # About 7 requests a second to start with; slows down by itself when refused.
+        self.speed = SpeedGate(0.15)
 
     # ---------------------------------------------------------------- network
     def _call(self, chain: str, params: dict) -> dict:
         url = f"https://{CHAINS[chain]}.g.alchemy.com/v2/{self.key}"
         body = {"jsonrpc": "2.0", "id": 1, "method": "alchemy_getAssetTransfers", "params": [params]}
-        for attempt in range(5):
+        for attempt in range(9):
             try:
+                self.speed.wait()
                 with self._lock:
                     self.requests += 1
                 r = self.client.post(url, json=body)
                 if r.status_code == 429:
-                    time.sleep(2 + attempt * 3)
+                    self.speed.too_fast(min(1.0 + attempt, 8))
                     continue
                 data = r.json()
                 if "error" in data:
@@ -77,25 +82,30 @@ class EvmAdapter:
                     raise RuntimeError(f"Alchemy {chain}: {msg[:200]}")
                 return data["result"]
             except (httpx.TimeoutException, httpx.TransportError):
+                if attempt >= 4:      # connection trouble (not a speed limit): give up sooner
+                    break
                 time.sleep(2 + attempt * 3)
         raise RuntimeError(f"Alchemy {chain}: request kept failing")
 
     def _call_raw(self, chain: str, method: str, params: list):
         """Any JSON-RPC call; returns 'result' or None."""
         url = f"https://{CHAINS[chain]}.g.alchemy.com/v2/{self.key}"
-        for attempt in range(5):
+        for attempt in range(9):
             try:
+                self.speed.wait()
                 with self._lock:
                     self.requests += 1
                 r = self.client.post(url, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
                 if r.status_code == 429:
-                    time.sleep(2 + attempt * 3)
+                    self.speed.too_fast(min(1.0 + attempt, 8))
                     continue
                 data = r.json()
                 if "error" in data:
                     return None
                 return data.get("result")
             except (httpx.TimeoutException, httpx.TransportError, ValueError):
+                if attempt >= 4:      # connection trouble (not a speed limit): give up sooner
+                    break
                 time.sleep(2 + attempt * 3)
         return None
 

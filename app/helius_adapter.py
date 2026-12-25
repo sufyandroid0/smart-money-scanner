@@ -45,6 +45,7 @@ import httpx
 
 from app.arkham_adapter import ArkhamAdapter
 from app.config import settings
+from app.speed import SpeedGate
 
 RPC_URL = "https://mainnet.helius-rpc.com/"
 SOL_KEY = "SOL_NATIVE"
@@ -173,31 +174,17 @@ class HeliusAdapter:
         self._sol_price = (None, 0.0)
         self._token_info = {}
         self._count_lock = threading.Lock()   # wallets are fetched in parallel
-        # Shared speed limit for all parallel downloads (25 Dec 2026): requests
-        # are spaced at least _min_gap seconds apart, and a "too many requests"
-        # answer pauses every thread, not just the one that got it.
-        self._gate = threading.Lock()
-        self._next_ok = 0.0
-        self.refused = 0          # "too many requests" answers this scan
-        # 0.125 s = 8 requests a second (Helius free plan allows 10).
-        self._min_gap = float(os.getenv("HELIUS_MIN_GAP", "0.125"))
+        # 7 requests a second to start with; slows down by itself when refused.
+        self._speed = SpeedGate(float(os.getenv("HELIUS_MIN_GAP", "0.14")))
+
+    @property
+    def refused(self):
+        return self._speed.refused
 
     # ------------------------------------------------------------ RPC
-    def _wait_turn(self):
-        with self._gate:
-            now = time.monotonic()
-            start = max(now, self._next_ok)
-            self._next_ok = start + self._min_gap
-        if start > now:
-            time.sleep(start - now)
-
-    def _pause_all(self, seconds):
-        with self._gate:
-            self._next_ok = max(self._next_ok, time.monotonic() + seconds)
-
     def _rpc(self, method, params, credits):
         for attempt in range(8):
-            self._wait_turn()
+            self._speed.wait()
             try:
                 response = httpx.post(
                     RPC_URL, params={"api-key": self.api_key},
@@ -218,9 +205,7 @@ class HeliusAdapter:
                     wait = float(response.headers.get("retry-after") or 0)
                 except ValueError:
                     wait = 0
-                with self._count_lock:
-                    self.refused += 1
-                self._pause_all(max(wait, min(2 ** attempt, 30)))
+                self._speed.too_fast(max(wait, min(2 ** attempt, 30)))
                 continue
             response.raise_for_status()
             body = response.json()

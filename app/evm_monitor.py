@@ -564,4 +564,5 @@ def scan_evm(db_path: str, alchemy_key: str, alerts_start: datetime | None, min_
     db.commit()
 
     report["alchemy_requests"] = ev.requests
+    report["refused"] = ev.speed.refused
     return report
