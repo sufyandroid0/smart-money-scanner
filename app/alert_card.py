@@ -188,6 +188,53 @@ def group_card(group, names):
     return png, "\n".join(lines), buttons
 
 
+def _short(addr) -> str:
+    return addr[:4] + "…" + addr[-4:]
+
+
+def sent_back_card(a, names):
+    """'Token sent back to trader' alert in the same design (25 Dec 2026). The linked wallet
+    received the trader's money before; that is a money trail, not proof of ownership."""
+    from app.token_info import token_details
+    chain, ca, src, sender = a.get("chain", "solana"), a["token_address"], a["source_wallet"], a["sender"]
+    info = {}
+    try:
+        info = token_details(chain, ca) or {}
+    except Exception:
+        pass
+    symbol = a.get("token_symbol") or info.get("symbol") or "Unknown"
+    trader = _clean(names.get(a.get("trader_solana") or src) or a.get("trader") or _short(src))
+    link = a.get("link") or {}
+    sender_name = names.get(sender)
+    who = _clean(sender_name) if sender_name else _short(sender)
+    t, when = _when(a.get("timestamp"))
+    ago = _ago(t) if t else None
+    amount = float(a.get("token_amount") or 0)
+    got = float(link.get("usd_from_trader") or 0)
+    lines = ["↩️ <b>SENT BACK TO TRADER</b>",
+             f"<b>{html.escape(trader)}</b> got {_copy_name(symbol, info)} back"]
+    lines += _tree([("value", _short_money(a.get("usd")) + " (now)"),
+                    ("amount", f"{amount:,.0f}" if amount >= 100 else f"{amount:,.4g}"),
+                    ("from", f"linked wallet {who} (hop {link.get('hop') or 1}, {link.get('strength') or '?'})"),
+                    ("had received", f"{_short_money(got)} of the trader's money" if got else None),
+                    *_token_rows(info, symbol, chain),
+                    ("time", (when or "?") + (f" ({ago} — late)" if ago else ""))])
+    lines += ["", f"<code>{html.escape(ca)}</code>"]
+    g = GMGN.get(chain)
+    tx = a.get("explorer") or (TX_URL[chain] + a["transaction_hash"] if chain in TX_URL else None)
+    wallets = [{"text": "👛 linked wallet", "url": f"https://gmgn.ai/{g}/address/{sender}"},
+               {"text": f"👛 {trader}", "url": f"https://gmgn.ai/{g}/address/{src}"}] if g else []
+    rest = [{"text": "𝕏", "url": f"https://x.com/search?q={ca}"}] + ([{"text": "🧾 tx", "url": tx}] if tx else [])
+    buttons = [r for r in (_top_buttons(info, chain, ca), wallets, rest) if r]
+    png = None
+    try:
+        png = banner(trader, symbol, chain, info.get("image"), f"sent by linked wallet {who}"[:40],
+                     line2=f"got {symbol} back")
+    except Exception:
+        png = None
+    return png, "\n".join(lines), buttons
+
+
 def card(alert, names):
     from app.token_info import token_details
     chain, trader, buyer, via, size = _fields(alert, names)
@@ -244,7 +291,7 @@ def _font(size, bold=True):
     return ImageFont.load_default(size=size)
 
 
-def banner(trader, symbol, chain, logo_url=None, note=None) -> bytes:
+def banner(trader, symbol, chain, logo_url=None, note=None, line2=None) -> bytes:
     from PIL import Image, ImageDraw
     W, H = 960, 420
     accent = CHAIN_COLOR.get(chain, (20, 241, 149))
@@ -262,7 +309,7 @@ def banner(trader, symbol, chain, logo_url=None, note=None) -> bytes:
     max_w = W - 48 - 380
     f1 = fit(trader, 76, max_w)
     d.text((48, 120), trader, font=f1, fill=(255, 255, 255))
-    line2 = f"bought {symbol}"
+    line2 = line2 or f"bought {symbol}"
     f2 = fit(line2, 64, max_w)
     d.text((48, 120 + f1.size + 18), line2, font=f2, fill=accent)
 
@@ -275,7 +322,9 @@ def banner(trader, symbol, chain, logo_url=None, note=None) -> bytes:
         try:
             resp = httpx.get(logo_url, timeout=10)
             if resp.status_code == 200:
-                logo = Image.open(io.BytesIO(resp.content)).convert("RGB").resize((2 * r, 2 * r))
+                art = Image.open(io.BytesIO(resp.content)).convert("RGBA").resize((2 * r, 2 * r))
+                logo = Image.new("RGB", art.size, (34, 40, 46))   # see-through logos: dark behind
+                logo.paste(art, (0, 0), art)
         except Exception:
             logo = None
     if logo is not None:

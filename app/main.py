@@ -514,7 +514,11 @@ async def monitor_scan(payload: dict | None = None, db: Session = Depends(get_db
 
     for a in (sent_back if settings.telegram_alerts_enabled else []):
         try:
-            await send_message(_sent_back_text(a, names))
+            try:   # same picture design as buy alerts; plain text if it can't be built
+                from app.alert_card import sent_back_card
+                await send_card(*sent_back_card(a, names))
+            except Exception:
+                await send_message(_sent_back_text(a, names))
             telegram_sent += 1
         except Exception as exc:
             telegram_errors.append({"transaction_hash": a["transaction_hash"], "error": str(exc)})
