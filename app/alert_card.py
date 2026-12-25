@@ -28,7 +28,8 @@ GMGN = {"solana": "sol", "ethereum": "eth", "base": "base", "bnb": "bsc", "robin
 # Telegram Premium. Turned off 24 Dec 2026 (no Premium): add "icon": LOGO[...] to a button to use.
 LOGO = {"fomo": "5866123885438574933", "dex": "5866443843322269688", "gmgn": "5866405991775478426"}
 TX_URL = {"solana": "https://solscan.io/tx/", "ethereum": "https://etherscan.io/tx/",
-          "base": "https://basescan.org/tx/", "bnb": "https://bscscan.com/tx/"}
+          "base": "https://basescan.org/tx/", "bnb": "https://bscscan.com/tx/",
+          "robinhood": "https://robin.etherscan.io/tx/"}
 
 
 def _short_money(v) -> str:
@@ -162,7 +163,7 @@ def group_card(group, names):
         text = _short_money(usd) + (f" in {len(buys)} buys" if len(buys) > 1 else "") + f", {when}"
         people.append({"name": _clean(names.get(trader) or (trader if len(trader) < 32 else trader[:4] + "…" + trader[-4:])),
                        "text": text + (" (linked wallet)" if linked else ""),
-                       "usd": usd, "wallet": max(buys, key=lambda b: b["usd"])["buyer"]})
+                       "usd": usd, "tx": max(buys, key=lambda b: b["usd"])["tx"]})
     n = len(people)
     lines = [f"👥 <b>GROUP BUY{' UPDATE' if group.get('update') else ''}</b>",
              f"<b>{n} traders</b> bought {_copy_name(symbol, info)}"]
@@ -174,10 +175,9 @@ def group_card(group, names):
     lines += _tree([("total", _short_money(sum(p["usd"] for p in people))),
                     ("within", f"{settings.group_buy_hours:g}h"), *_token_rows(info, symbol, chain)])
     lines += ["", f"<code>{html.escape(ca)}</code>"]
-    g = GMGN.get(chain)
-    wallets = [{"text": f"👛 {p['name']}", "url": f"https://gmgn.ai/{g}/address/{p['wallet']}"}
-               for p in people[:3]] if g else []
-    buttons = [r for r in (_top_buttons(info, chain, ca), wallets,
+    txs = [{"text": f"🧾 {p['name']} tx", "url": TX_URL[chain] + p["tx"]} for p in people[:3]] \
+        if chain in TX_URL else []      # each trader's biggest buy
+    buttons = [r for r in (_top_buttons(info, chain, ca), txs,
                            [{"text": "𝕏", "url": f"https://x.com/search?q={ca}"}]) if r]
     png = None
     try:
@@ -220,12 +220,9 @@ def sent_back_card(a, names):
                     *_token_rows(info, symbol, chain),
                     ("time", (when or "?") + (f" ({ago} — late)" if ago else ""))])
     lines += ["", f"<code>{html.escape(ca)}</code>"]
-    g = GMGN.get(chain)
     tx = a.get("explorer") or (TX_URL[chain] + a["transaction_hash"] if chain in TX_URL else None)
-    wallets = [{"text": "👛 linked wallet", "url": f"https://gmgn.ai/{g}/address/{sender}"},
-               {"text": f"👛 {trader}", "url": f"https://gmgn.ai/{g}/address/{src}"}] if g else []
     rest = [{"text": "𝕏", "url": f"https://x.com/search?q={ca}"}] + ([{"text": "🧾 tx", "url": tx}] if tx else [])
-    buttons = [r for r in (_top_buttons(info, chain, ca), wallets, rest) if r]
+    buttons = [r for r in (_top_buttons(info, chain, ca), rest) if r]
     png = None
     try:
         png = banner(trader, symbol, chain, info.get("image"), f"sent by linked wallet {who}"[:40],
@@ -259,13 +256,10 @@ def card(alert, names):
     lines.append(f"<code>{e(ca)}</code>")
     caption = "\n".join(lines)
 
-    g = GMGN.get(chain)
     tx = alert.get("explorer") or (TX_URL.get(chain, "") + alert["transaction_hash"] if chain in TX_URL else None)
     # Row 1: fomo, dexscreener, gmgn. Row 2: everything else (owner's order, 24 Dec 2026).
     top = _top_buttons(info, chain, ca)
     rest = [{"text": "𝕏", "url": f"https://x.com/search?q={ca}"}]
-    if g and buyer:
-        rest.append({"text": "👛 buyer wallet", "url": f"https://gmgn.ai/{g}/address/{buyer}"})
     if tx:
         rest.append({"text": "🧾 tx", "url": tx})
     buttons = [r for r in (top, rest) if r]
