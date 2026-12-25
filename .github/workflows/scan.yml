@@ -4,11 +4,10 @@ name: Smart Money scan
 # An outside timer starts each scan on time; GitHub's own schedule is only a backup and
 # skips itself when a scan already covered the slot.
 on:
-  # SCHEDULE OFF until the move from the old repo is finished.
-  # schedule:
-  #   - cron: "17 0-11 * * *"
-  #   - cron: "17,47 12-19 * * *"
-  #   - cron: "17 20 * * *"
+  schedule:
+    - cron: "17 0-11 * * *"
+    - cron: "17,47 12-19 * * *"
+    - cron: "17 20 * * *"
   workflow_dispatch:
     inputs:
       offline:
