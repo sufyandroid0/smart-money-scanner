@@ -487,7 +487,11 @@ async def monitor_scan(payload: dict | None = None, db: Session = Depends(get_db
     telegram_errors = []
     for g, text in (group_messages if settings.telegram_alerts_enabled else []):
         try:
-            await send_message(text)
+            try:   # same picture design as buy alerts; plain text if it can't be built
+                from app.alert_card import group_card
+                await send_card(*group_card(g, names))
+            except Exception:
+                await send_message(text)
             gb.mark_sent(g)
             telegram_sent += 1
         except Exception as exc:

@@ -103,6 +103,91 @@ def _fields(alert, names):
     return chain, trader, buyer, via, size
 
 
+def _clean(name) -> str:
+    return str(name).replace(" (Fomo)", "").replace(" (name unknown)", "").replace(" (Arkham label)", "")
+
+
+def _copy_name(symbol, info) -> str:
+    """Symbol and full name, each in a tap-to-copy box: ZSHIB (Anonymous Shiba)"""
+    out, name = f"<code>{html.escape(symbol)}</code>", (info.get("name") or "").strip()
+    if name and name != symbol:
+        out += f" (<code>{html.escape(name)}</code>)"
+    return out
+
+
+def _token_rows(info, symbol, chain) -> list:
+    return [("price", _price(info.get("price_usd")) + " (now)" if info.get("price_usd") else None),
+            ("mcap", _short_money(info.get("market_cap")) if info.get("market_cap") else None),
+            ("liq", _short_money(info.get("liquidity")) if info.get("liquidity") else None),
+            ("age", info.get("age")),
+            ("pair", f"{symbol}/{info['quote']}" if info.get("quote") else None),
+            ("chain", CHAIN_NAME.get(chain, chain))]
+
+
+def _tree(rows) -> list:
+    rows = [(k, v) for k, v in rows if v]
+    return [f"{'└' if i == len(rows) - 1 else '├'} {html.escape(k)}: <b>{html.escape(str(v))}</b>"
+            for i, (k, v) in enumerate(rows)]
+
+
+def _top_buttons(info, chain, ca) -> list:
+    links, g, top = info.get("links") or {}, GMGN.get(chain), []
+    if links.get("Fomo"):
+        top.append({"text": "♾️ fomo", "url": links["Fomo"]})
+    if links.get("DexScreener"):
+        top.append({"text": "📈 dexscreener", "url": links["DexScreener"]})
+    if g:
+        top.append({"text": "🐸 gmgn", "url": f"https://gmgn.ai/{g}/token/{ca}"})
+    return top
+
+
+GROUP_MAX_LINES = 8      # Telegram allows 1,024 characters under a picture
+
+
+def group_card(group, names):
+    """Group-buy alert in the same design (25 Dec 2026)."""
+    from app.token_info import token_details
+    chain, ca = group["chain"], group["token"]
+    info = {}
+    try:
+        info = token_details(chain, ca) or {}
+    except Exception:
+        pass
+    symbol = group.get("symbol") or info.get("symbol") or "Unknown"
+    people = []
+    for trader, buys in sorted(group["traders"].items(), key=lambda kv: min(b["time"] for b in kv[1])):
+        usd = sum(b["usd"] for b in buys)
+        when = _when(min(b["time"] for b in buys))[1] or "?"
+        linked = {b["buyer"] for b in buys} != {trader}
+        text = _short_money(usd) + (f" in {len(buys)} buys" if len(buys) > 1 else "") + f", {when}"
+        people.append({"name": _clean(names.get(trader) or (trader if len(trader) < 32 else trader[:4] + "…" + trader[-4:])),
+                       "text": text + (" (linked wallet)" if linked else ""),
+                       "usd": usd, "wallet": max(buys, key=lambda b: b["usd"])["buyer"]})
+    n = len(people)
+    lines = [f"👥 <b>GROUP BUY{' UPDATE' if group.get('update') else ''}</b>",
+             f"<b>{n} traders</b> bought {_copy_name(symbol, info)}"]
+    rows = [(p["name"], p["text"]) for p in people[:GROUP_MAX_LINES]]
+    if n > GROUP_MAX_LINES:
+        rows.append(("others", f"{n - GROUP_MAX_LINES} more traders"))
+    lines += _tree(rows)
+    lines.append("")
+    lines += _tree([("total", _short_money(sum(p["usd"] for p in people))),
+                    ("within", f"{settings.group_buy_hours:g}h"), *_token_rows(info, symbol, chain)])
+    lines += ["", f"<code>{html.escape(ca)}</code>"]
+    g = GMGN.get(chain)
+    wallets = [{"text": f"👛 {p['name']}", "url": f"https://gmgn.ai/{g}/address/{p['wallet']}"}
+               for p in people[:3]] if g else []
+    buttons = [r for r in (_top_buttons(info, chain, ca), wallets,
+                           [{"text": "𝕏", "url": f"https://x.com/search?q={ca}"}]) if r]
+    png = None
+    try:
+        who = ", ".join(p["name"] for p in people[:3]) + (f" +{n - 3}" if n > 3 else "")
+        png = banner(f"{n} traders", symbol, chain, info.get("image"), who if len(who) <= 40 else who[:39] + "…")
+    except Exception:
+        png = None
+    return png, "\n".join(lines), buttons
+
+
 def card(alert, names):
     from app.token_info import token_details
     chain, trader, buyer, via, size = _fields(alert, names)
@@ -116,39 +201,21 @@ def card(alert, names):
     t, when = _when(alert.get("timestamp"))
     ago = _ago(t) if t else None
     e = html.escape
-    # Symbol and full name each in a tap-to-copy box: ZSHIB (Anonymous Shiba)
-    name = info.get("name")
-    head = f"<b>{e(trader)}</b> bought <code>{e(symbol)}</code>"
-    if name and name.strip() and name.strip() != symbol:
-        head += f" (<code>{e(name.strip())}</code>)"
+    head = f"<b>{e(trader)}</b> bought {_copy_name(symbol, info)}"
     lines = [head]
     rows = [("size", _short_money(size)),
-            ("price", _price(info.get("price_usd")) + " (now)" if info.get("price_usd") else None),
-            ("mcap", _short_money(info.get("market_cap")) if info.get("market_cap") else None),
-            ("liq", _short_money(info.get("liquidity")) if info.get("liquidity") else None),
-            ("age", info.get("age")),
-            ("pair", f"{symbol}/{info['quote']}" if info.get("quote") else None),
-            ("chain", CHAIN_NAME.get(chain, chain)),
+            *_token_rows(info, symbol, chain),
             ("via", via),
             ("time", (when or "?") + (f" ({ago} — late)" if ago else ""))]
-    rows = [(k, v) for k, v in rows if v]
-    for i, (k, v) in enumerate(rows):
-        lines.append(f"{'└' if i == len(rows) - 1 else '├'} {k}: <b>{e(str(v))}</b>")
+    lines += _tree(rows)
     lines.append("")
     lines.append(f"<code>{e(ca)}</code>")
     caption = "\n".join(lines)
 
-    links = info.get("links") or {}
     g = GMGN.get(chain)
     tx = alert.get("explorer") or (TX_URL.get(chain, "") + alert["transaction_hash"] if chain in TX_URL else None)
     # Row 1: fomo, dexscreener, gmgn. Row 2: everything else (owner's order, 24 Dec 2026).
-    top = []
-    if links.get("Fomo"):
-        top.append({"text": "♾️ fomo", "url": links["Fomo"]})
-    if links.get("DexScreener"):
-        top.append({"text": "📈 dexscreener", "url": links["DexScreener"]})
-    if g:
-        top.append({"text": "🐸 gmgn", "url": f"https://gmgn.ai/{g}/token/{ca}"})
+    top = _top_buttons(info, chain, ca)
     rest = [{"text": "𝕏", "url": f"https://x.com/search?q={ca}"}]
     if g and buyer:
         rest.append({"text": "👛 buyer wallet", "url": f"https://gmgn.ai/{g}/address/{buyer}"})
