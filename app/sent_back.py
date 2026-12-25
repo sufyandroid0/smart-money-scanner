@@ -31,7 +31,11 @@ def _owner(side: dict | None) -> str | None:
     return (side or {}).get("address")
 
 
-def find_sent_back(db_path: str, since: datetime, min_usd: float, offline: bool = False) -> dict:
+def find_sent_back(db_path: str, since: datetime, min_usd: float, offline: bool = False,
+                   followed=None) -> dict:
+    """followed: the linked wallets this scan really follows. Exchanges, bridges, busy
+    services and excluded wallets also received the trader's money but are not followed,
+    so they never count as linked here (25 Dec 2026)."""
     from app.token_info import token_details
     db = sqlite3.connect(db_path)
     db.execute("""create table if not exists sent_back_seen (
@@ -47,6 +51,8 @@ def find_sent_back(db_path: str, since: datetime, min_usd: float, offline: bool 
             "where source_wallet=? and chain='solana' group by to_address "
             "having coalesce(sum(amount_usd),0) >= ?", (src, LINK_MIN_USD))}
         links.pop(src, None)
+        if followed is not None:
+            links = {a: v for a, v in links.items() if a in followed}
         if not links:
             continue
         rows = db.execute(

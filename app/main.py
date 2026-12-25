@@ -385,7 +385,8 @@ async def monitor_scan(payload: dict | None = None, db: Session = Depends(get_db
         if start is not None:
             since = max(since, start)
         res = await run_in_threadpool(find_sent_back, settings.database_url.replace("sqlite:///", ""),
-                                      since, settings.min_purchase_usd, offline)
+                                      since, settings.min_purchase_usd, offline,
+                                      set(report.get("watched_wallets", [])))
         sent_back.extend(res["alerts"])
         report["sent_back"] = {"alerts": len(sent_back), "no_price": len(res["skipped"])
                                + int(report.get("evm", {}).get("sent_back_no_price") or 0)}
