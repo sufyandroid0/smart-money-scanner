@@ -145,6 +145,7 @@ jobs:
         if: steps.restore.outcome == 'success'
         run: |
           set +e
+          echo "CPUs on this machine: $(nproc)"
           if [ "${{ inputs.offline }}" = "true" ]; then
             python -u -X utf8 scan_now.py --offline > scan.log 2>&1
           else
