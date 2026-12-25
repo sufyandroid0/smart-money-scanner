@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     group_buy_min_traders: int = 3
     group_buy_hours: float = 24.0
     group_buy_min_usd: float = 100.0
+    # Combined buys: one trader's smaller buys of the same coin are added up; an alert is
+    # sent when they reach MIN_PURCHASE_USD within COMBINED_BUY_HOURS.
+    combined_buy_enabled: bool = True
+    combined_buy_hours: float = 24.0
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     # Safety switch. Telegram alerts are only sent when this is true.
@@ -33,7 +37,7 @@ class Settings(BaseSettings):
     # Telegram message when a new linked wallet starts being followed
     notify_new_wallets: bool = False
     # Only linked wallets that received at least this much source money
-    # (default $1,495; labels: STRONG >= $10,000, MEDIUM >= $1,000).
+    # (default $745; labels: STRONG >= $10,000, MEDIUM >= $1,000).
     min_link_usd: float = 745.0
     # Wallets never followed (comma-separated), e.g. suspected pump-and-dump
     # or bundler wallets.

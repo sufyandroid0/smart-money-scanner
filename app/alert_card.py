@@ -188,6 +188,45 @@ def group_card(group, names):
     return png, "\n".join(lines), buttons
 
 
+def combined_card(group, names):
+    """One trader's smaller buys of the same coin reached the limit (25 Dec 2026)."""
+    from app.token_info import token_details
+    chain, ca, trader_key, buys = group["chain"], group["token"], group["trader"], group["buys"]
+    info = {}
+    try:
+        info = token_details(chain, ca) or {}
+    except Exception:
+        pass
+    symbol = group.get("symbol") or info.get("symbol") or "Unknown"
+    trader = _clean(names.get(trader_key) or (trader_key if len(trader_key) < 32 else _short(trader_key)))
+    n = len(buys)
+    lines = [f"🧮 <b>{n} BUYS ADDED UP</b>",
+             f"<b>{html.escape(trader)}</b> bought {_copy_name(symbol, info)}"]
+    def via(b):      # a trader's own EVM wallet has no name here, so say only "wallet"
+        if b["buyer"] == trader_key:
+            return ""
+        return f", {'linked wallet' if chain == 'solana' else 'EVM wallet'} {_short(b['buyer'])}"
+    rows = [(f"buy {i}", f"{_short_money(b['usd'])}, {_when(b['time'])[1] or '?'}{via(b)}")
+            for i, b in enumerate(buys[:GROUP_MAX_LINES], 1)]
+    if n > GROUP_MAX_LINES:
+        rows.append(("others", f"{n - GROUP_MAX_LINES} more buys"))
+    lines += _tree(rows) + [""]
+    lines += _tree([("total", _short_money(group["usd"])), ("within", f"{settings.combined_buy_hours:g}h"),
+                    *_token_rows(info, symbol, chain)])
+    lines += ["", f"<code>{html.escape(ca)}</code>"]
+    biggest = sorted(buys, key=lambda b: -b["usd"])[:3]
+    txs = [{"text": f"🧾 tx {buys.index(b) + 1}", "url": TX_URL[chain] + b["tx"]}
+           for b in sorted(biggest, key=buys.index)] if chain in TX_URL else []
+    buttons = [r for r in (_top_buttons(info, chain, ca), txs,
+                           [{"text": "𝕏", "url": f"https://x.com/search?q={ca}"}]) if r]
+    png = None
+    try:
+        png = banner(trader, symbol, chain, info.get("image"), f"{n} buys, {_short_money(group['usd'])} in total")
+    except Exception:
+        png = None
+    return png, "\n".join(lines), buttons
+
+
 def _short(addr) -> str:
     return addr[:4] + "…" + addr[-4:]
 

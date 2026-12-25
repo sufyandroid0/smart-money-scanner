@@ -246,6 +246,14 @@ def _group_text(g, names):
     return "\n".join(lines)
 
 
+def _combined_text(g, names):
+    """Plain-text fallback for a combined-buy alert."""
+    who = names.get(g["trader"]) or _short(g["trader"])
+    buys = "\n".join(f"- ${b['usd']:,.0f} ({b['tx']})" for b in g["buys"])
+    return (f"🧮 {who} bought {g.get('symbol') or 'a token'} in {len(g['buys'])} buys, "
+            f"${g['usd']:,.0f} in total\n{buys}\n{g['chain']}: {g['token']}")
+
+
 def _details(alert):
     try:
         from app.token_info import details_text
@@ -462,18 +470,18 @@ async def monitor_scan(payload: dict | None = None, db: Session = Depends(get_db
 
     # ---- group buys: several traders buy the same token ---------------------
     group_messages = []
+    all_buys = [{"chain": "solana", "token_address": c["token_address"],
+                 "transaction_hash": c["transaction_hash"], "buyer_address": c["buyer_address"],
+                 "trader": c["source_wallet"], "timestamp": c["timestamp"],
+                 "usd": c.get("total_spend_usd"), "token_symbol": c.get("token_symbol")}
+                for c in report.get("recent_purchases", [])]
     if settings.group_buy_enabled:
         try:
             from app.group_buys import GroupBuys
             gb = GroupBuys(settings.database_url.replace("sqlite:///", ""),
                            settings.group_buy_min_traders, settings.group_buy_hours,
                            settings.group_buy_min_usd)
-            sol_buys = [{"chain": "solana", "token_address": c["token_address"],
-                         "transaction_hash": c["transaction_hash"], "buyer_address": c["buyer_address"],
-                         "trader": c["source_wallet"], "timestamp": c["timestamp"],
-                         "usd": c.get("total_spend_usd"), "token_symbol": c.get("token_symbol")}
-                        for c in report.get("recent_purchases", [])]
-            gb.record(sol_buys + report.get("evm", {}).get("recent_buys", []))
+            gb.record(all_buys + report.get("evm", {}).get("recent_buys", []))
             for g in gb.find():
                 group_messages.append((g, _group_text(g, names)))
         except Exception as exc:
@@ -481,8 +489,42 @@ async def monitor_scan(payload: dict | None = None, db: Session = Depends(get_db
     report["group_buys"] = [{"chain": g["chain"], "token": g["token"], "traders": len(g["traders"])}
                             for g, _ in group_messages]
 
+    # ---- combined buys: one trader's smaller buys of a coin reach the limit ----
+    combined = []
+    if settings.combined_buy_enabled:
+        try:
+            from app.combined_buys import CombinedBuys
+            cb = CombinedBuys(settings.database_url.replace("sqlite:///", ""),
+                              settings.min_purchase_usd, settings.combined_buy_hours)
+            cb.record(all_buys + (report.get("evm", {}).get("recent_buys", [])
+                                  if settings.evm_alerts_enabled else []))
+            begin = _parse_datetime(payload.get("alerts_start_from") or settings.alerts_start_from)
+            if begin is not None and begin.tzinfo is None:
+                begin = begin.replace(tzinfo=timezone.utc)
+
+            def confirm(group, buy):     # same check as single buys, 1 credit each
+                return service._confirm({"transaction_hash": buy["tx"], "buyer_address": buy["buyer"],
+                                         "token_address": group["token"]})[0]
+            combined = await run_in_threadpool(lambda: CombinedBuys(
+                settings.database_url.replace("sqlite:///", ""), settings.min_purchase_usd,
+                settings.combined_buy_hours).find(begin, confirm))
+        except Exception as exc:
+            report.setdefault("cache_warnings", []).append(f"combined-buy check failed: {exc}")
+    report["combined_buys"] = len(combined)
+
     telegram_sent = 0
     telegram_errors = []
+    for g in (combined if settings.telegram_alerts_enabled else []):
+        try:
+            try:
+                from app.alert_card import combined_card
+                await send_card(*combined_card(g, names))
+            except Exception:
+                await send_message(_combined_text(g, names))
+            cb.mark_sent(g)
+            telegram_sent += 1
+        except Exception as exc:
+            telegram_errors.append({"combined_buy": g["token"], "error": str(exc)})
     for g, text in (group_messages if settings.telegram_alerts_enabled else []):
         try:
             try:   # same picture design as buy alerts; plain text if it can't be built
