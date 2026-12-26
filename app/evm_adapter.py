@@ -41,7 +41,14 @@ create index if not exists ix_evm_wallet_time on evm_transfers(wallet, block_tim
 create table if not exists evm_sync (
   chain text not null, wallet text not null, direction text not null,
   newest_time text, synced_from text, primary key (chain, wallet, direction));
+create table if not exists evm_out_check (
+  chain text not null, wallet text not null, nonce text, checked_at text,
+  primary key (chain, wallet));
 """
+# Data saver (26 Dec 2026): a wallet's outgoing transfers are downloaded only when something
+# new arrived on that chain, when the wallet sent a transaction itself (its counter moved),
+# or at least once every OUT_REFRESH_HOURS. The counter costs a fraction of a download.
+OUT_REFRESH_HOURS = 2
 
 
 def _parse_time(s: str) -> datetime:
@@ -160,8 +167,31 @@ class EvmAdapter:
             except Exception as exc:
                 return p, exc
 
+        checks = {c: (n, _parse_time(at)) for c, n, at in self.db.execute(
+            "select chain, nonce, checked_at from evm_out_check where wallet=?", (wallet,)) if n and at}
+        now = datetime.now(timezone.utc)
+
+        def due(p):          # history missing or last full look too old: no shortcut
+            return p[0] not in checks or \
+                (now - checks[p[0]][1]).total_seconds() > OUT_REFRESH_HOURS * 3600 or \
+                (p[4] is not None and p[3] != _parse_time(p[4]))
+
+        def nonce(chain):
+            try:
+                return chain, self._call_raw(chain, "eth_getTransactionCount", [wallet, "latest"])
+            except Exception:
+                return chain, None
+
         with ThreadPoolExecutor(max_workers=min(10, len(parts))) as pool:
-            results = list(pool.map(one, parts))
+            counters = pool.map(nonce, sorted({p[0] for p in parts}))   # read before the downloads
+            first = list(pool.map(one, [p for p in parts if p[1] == "in"]))
+            counters = dict(counters)
+            arrived = {p[0] for p, r in first
+                       if isinstance(r, Exception) or (r[1] and (not p[4] or r[1] > p[4]))}
+            outs = [p for p in parts if p[1] == "out" and (
+                due(p) or p[0] in arrived or counters.get(p[0]) is None
+                or counters[p[0]] != checks[p[0]][0])]
+            results = first + list(pool.map(one, outs))
         first_error = None
         for (chain, direction, field, stop_at, newest, start), result in results:
             if isinstance(result, Exception):
@@ -175,6 +205,9 @@ class EvmAdapter:
                      t["metadata"]["blockTimestamp"], json.dumps(t)))
             self.db.execute("insert or replace into evm_sync values (?,?,?,?,?)",
                             (chain, wallet, direction, top, start))
+            if direction == "out" and counters.get(chain) is not None:
+                self.db.execute("insert or replace into evm_out_check values (?,?,?,?)",
+                                (chain, wallet, counters[chain], now.isoformat()))
         self.db.commit()
         if first_error is not None:
             raise first_error

@@ -342,6 +342,11 @@ class HeliusAdapter:
             token = result.get("paginationToken")
             if not token or not data:
                 return rows, count, False
+            # Credit saver (26 Dec 2026): Helius offers a "next page" even when it is empty.
+            # Newest come first, so a part-filled page that already reaches back to gte_time
+            # (the newest transaction we have saved) is the last one: 10 credits saved.
+            if len(data) < 100 and (data[-1].get("blockTime") or gte_time + 1) <= int(gte_time):
+                return rows, count, False
         return rows, count, True
 
     def transactions_last_day(self, wallet, cap=1000):
