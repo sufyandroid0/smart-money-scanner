@@ -112,6 +112,67 @@ def report_new_wallets(report):
 
 
 SOURCES_FILE = "sources_to_add.json"
+REMOVED_FILE = "ci/removed_sources.txt"
+
+
+def _wallet_code(address):
+    """Private code for a wallet, so the public list of removed traders names no wallet."""
+    import hashlib
+    import hmac
+    return hmac.new(os.environ.get("STATE_KEY", "").strip().encode(), address.strip().encode(),
+                    hashlib.sha256).hexdigest()
+
+
+def remove_listed_sources():
+    """Stop following the traders whose code is in ci/removed_sources.txt.
+
+    The trader is switched off (not deleted), his EVM wallet and EVM linked wallets leave
+    evm_sources.json, his recent buys stop counting for group and combined buys, and his
+    wallet is never followed as someone else's linked wallet. To follow him again: delete
+    his line and set active=1 in source_wallets.
+    """
+    if not os.path.exists(REMOVED_FILE) or not os.environ.get("STATE_KEY"):
+        return
+    with open(REMOVED_FILE) as fh:
+        codes = {line.split("#")[0].strip() for line in fh} - {""}
+    if not codes:
+        return
+    from sqlalchemy import select, text
+    import app.main  # creates tables
+    from app.config import settings
+    from app.db import SessionLocal
+    from app.models import SourceWallet
+    with SessionLocal() as db:
+        gone = [w for w in db.scalars(select(SourceWallet)) if _wallet_code(w.address) in codes]
+        names = {w.address: w.label or w.address[:6] for w in gone}
+        for w in gone:
+            if w.active:
+                w.active = False
+                print(f"Removed source wallet: {names[w.address]} {w.address}")
+        cfg = {}
+        if os.path.exists("evm_sources.json"):
+            with open("evm_sources.json") as fh:
+                cfg = json.load(fh)
+        out = [t for t in cfg.get("traders", []) if t.get("solana") in names]
+        keys = set(names) | {t["name"] for t in out}
+        for table in ("group_buy_events", "combined_buy_events"):
+            for key in keys:
+                try:
+                    with db.begin_nested():
+                        db.execute(text(f"delete from {table} where trader = :t"), {"t": key})
+                except Exception:
+                    pass   # table not created yet
+        db.commit()
+    if out:
+        gone_names = {t["name"] for t in out}
+        cfg["traders"] = [t for t in cfg["traders"] if t not in out]
+        cfg["linked"] = [w for w in cfg.get("linked", []) if w.get("linked_to") not in gone_names]
+        cfg["removed_evm"] = sorted(set(cfg.get("removed_evm", [])) | {     # never linked to anyone else
+            t["evm"].lower() for t in out if t.get("evm") and not t.get("no_evm")})
+        with open("evm_sources.json", "w") as fh:
+            json.dump(cfg, fh, indent=1)
+        print(f"Removed EVM wallets of: {', '.join(sorted(gone_names))}")
+    settings.excluded_wallets = ",".join(x for x in [settings.excluded_wallets, *names] if x)
 
 
 def add_listed_sources():
@@ -204,6 +265,7 @@ def main():
         return set_or_list_names()
 
     offline = "--offline" in sys.argv
+    remove_listed_sources()
     add_listed_sources()
     from fastapi.testclient import TestClient
     import app.main as m

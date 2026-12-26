@@ -149,7 +149,7 @@ class LinkFinder:
 
     # ------------------------------------------------------------- rule 1
     def trace_bridge_payments(self, cfg: dict, untraced: list[dict]) -> None:
-        known = {t["evm"].lower() for t in cfg.get("traders", [])}
+        known = {t["evm"].lower() for t in cfg.get("traders", [])} | set(cfg.get("removed_evm", []))
         for p in untraced:
             if p["paid_usd"] < self.min_link or self.offline:
                 continue
@@ -204,7 +204,7 @@ class LinkFinder:
     # ------------------------------------------------------------- rule 2
     def direct_sends(self, cfg: dict, price) -> None:
         from app.evm_monitor import _money_unit
-        known = {t["evm"].lower() for t in cfg.get("traders", [])}
+        known = {t["evm"].lower() for t in cfg.get("traders", [])} | set(cfg.get("removed_evm", []))
         queue = [(t["evm"].lower(), t["name"], 0) for t in cfg.get("traders", []) if not t.get("no_evm")]
         queue += [(w["address"].lower(), w["linked_to"], int(w.get("hop", 1))) for w in cfg.get("linked", [])]
         seen = set()
