@@ -1,15 +1,13 @@
 name: Smart Money scan
 
-# Pakistan time (UTC+5): 05:17-16:47 every 30 minutes (:17, :47), 17:17-01:17 every
-# 15 minutes (:02, :17, :32, :47), no scans 01:30-05:17.
+# Pakistan time (UTC+5): 05:17-16:47 every 30 minutes (:17, :47), 17:02-01:47 every
+# 15 minutes (:02, :17, :32, :47), no scans 01:47-05:17.
 # An outside timer starts each scan on time; GitHub's own schedule is only a backup and
 # skips itself when a scan already covered the slot.
 on:
   schedule:
     - cron: "17,47 0-11 * * *"
-    - cron: "17,32,47 12 * * *"
-    - cron: "2,17,32,47 13-19 * * *"
-    - cron: "2,17 20 * * *"
+    - cron: "2,17,32,47 12-20 * * *"
   workflow_dispatch:
     inputs:
       offline:
@@ -59,7 +57,7 @@ jobs:
           # same result, no Helius credits or runner minutes spent.
           if [ "${{ github.event_name }}" = "schedule" ]; then
             # Skip only if another scan already started for THIS slot (UTC: :17 and :47 from
-            # 00:00-12:59, every 15 minutes from 12:17-20:17), i.e. a timer covered it.
+            # 00:17-11:47, every 15 minutes from 12:02-20:47), i.e. a timer covered it.
             recent=$(curl -fsS -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/${{ github.repository }}/actions/workflows/scan.yml/runs?per_page=10" \
               | python3 -c "
@@ -69,9 +67,7 @@ jobs:
           base = now.replace(minute=0, second=0, microsecond=0)
           def minutes(h):
               if h <= 11: return (17, 47)
-              if h == 12: return (17, 32, 47)
-              if h <= 19: return (2, 17, 32, 47)
-              return (2, 17) if h == 20 else ()
+              return (2, 17, 32, 47) if h <= 20 else ()
           hours = [base - d.timedelta(hours=h) for h in range(6)]
           slots = [t + d.timedelta(minutes=m) for t in hours for m in minutes(t.hour)]
           slot = max(t for t in slots if t <= now + d.timedelta(minutes=2))
