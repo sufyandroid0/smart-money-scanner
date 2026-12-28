@@ -113,6 +113,7 @@ def report_new_wallets(report):
 
 SOURCES_FILE = "sources_to_add.json"
 REMOVED_FILE = "ci/removed_sources.txt"
+ADDED_FILE = "ci/added_sources.enc"
 
 
 def _wallet_code(address):
@@ -173,6 +174,48 @@ def remove_listed_sources():
             json.dump(cfg, fh, indent=1)
         print(f"Removed EVM wallets of: {', '.join(sorted(gone_names))}")
     settings.excluded_wallets = ",".join(x for x in [settings.excluded_wallets, *names] if x)
+
+
+def unlock_added_sources():
+    """Copy new traders from the locked file ci/added_sources.enc into sources_to_add.json.
+
+    The file is encrypted with STATE_KEY, so the public repo shows no names or wallets.
+    Inside: {"wallets": [...same entries as sources_to_add.json...], "labels": {address: label}}.
+    Entries that are already there are skipped, so the file can stay in the repo.
+    """
+    if not os.path.exists(ADDED_FILE) or not os.environ.get("STATE_KEY"):
+        return
+    import subprocess
+    done = subprocess.run(["openssl", "enc", "-d", "-a", "-aes-256-cbc", "-pbkdf2", "-iter", "200000",
+                           "-md", "sha256", "-pass", "env:STATE_KEY", "-in", ADDED_FILE],
+                          capture_output=True)
+    try:
+        new = json.loads(done.stdout) if done.returncode == 0 else None
+    except ValueError:
+        new = None
+    if new is None:
+        print("  warning: ci/added_sources.enc could not be unlocked; no traders added from it")
+        return
+
+    def load(path, empty):
+        if not os.path.exists(path):
+            return empty
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    listed = load(SOURCES_FILE, {"wallets": []})
+    have = {w["address"] for w in listed["wallets"]}
+    extra = [w for w in new.get("wallets", []) if w["address"] not in have]
+    if extra:
+        listed["wallets"] += extra
+        with open(SOURCES_FILE, "w", encoding="utf-8") as fh:
+            json.dump(listed, fh, indent=1)
+    labels = load("known_labels.json", {})
+    missing = {a: v for a, v in new.get("labels", {}).items() if a not in labels}
+    if missing and labels:
+        labels.update(missing)
+        with open("known_labels.json", "w", encoding="utf-8") as fh:
+            json.dump(labels, fh)
 
 
 def add_listed_sources():
@@ -265,6 +308,7 @@ def main():
         return set_or_list_names()
 
     offline = "--offline" in sys.argv
+    unlock_added_sources()
     remove_listed_sources()
     add_listed_sources()
     from fastapi.testclient import TestClient
