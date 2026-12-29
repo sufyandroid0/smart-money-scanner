@@ -358,6 +358,9 @@ def main():
         print("  Solana skipped: Helius credits used up (EVM still scanned)")
     print(f"  replay: {report.get('scan_mode', 'full')}"
           + (f" ({report['checkpoint_note']})" if report.get("checkpoint_note") else ""))
+    if report.get("telegram_errors"):      # count only: the error text can hold the bot token
+        print(f"  warning: Telegram refused {len(report['telegram_errors'])} message(s); "
+              "they are sent again next scan")
     for warning in report["cache_warnings"]:
         print("  warning:", warning)
     if "sent_back" in report:

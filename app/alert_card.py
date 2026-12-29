@@ -91,6 +91,8 @@ def _fields(alert, names):
         via = "own wallet"
     elif kind == "cross_chain":
         via = "own EVM wallet (Fomo, paid from Solana)"
+    elif kind == "evm_source":
+        via = "own EVM wallet"
     elif kind == "evm_linked":
         link = alert.get("link") or {}
         via = f"linked EVM wallet ({link.get('strength', '?')}, hop {link.get('hop', 1)})"

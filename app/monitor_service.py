@@ -39,7 +39,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 
 from app.config import settings
-from app.transaction_purchase_detector import TransactionPurchaseDetector
+from app.transaction_purchase_detector import (NEW_RULES_FROM, TransactionPurchaseDetector,
+                                               drop_crumbs)
 from app.wallet_tracer import WalletTracer, UNTRACKED
 
 SOL_KEY = "SOL_NATIVE"
@@ -496,6 +497,12 @@ class ArkhamMonitorService:
             unit_total += units
         return (usd_total / unit_total) if unit_total > 0 else None
 
+    def _without_crumbs(self, received, timestamp):
+        """Received coins without tiny leftovers, so the buy is still recognised."""
+        if self._time(timestamp) < self._time(NEW_RULES_FROM):
+            return received
+        return drop_crumbs(received)
+
     def _handle_conversion(self, tracer, wallet, tx_hash, timestamp, spent, received,
                            pieces, wallet_out_rows, meta, candidates, deferred, log):
         # Value of each spent asset.
@@ -528,6 +535,7 @@ class ArkhamMonitorService:
 
         tracer.record_conversion(wallet, list(received.items()), dict(shares),
                                  hops, origins, tx_hash)
+        received = self._without_crumbs(received, timestamp)
 
         non_base = [a for a in received
                     if not self.detector.is_excluded({"mint": a, **meta.get(a, {})})]
@@ -590,6 +598,7 @@ class ArkhamMonitorService:
 
     def _source_purchase(self, wallet, tx_hash, timestamp, spent, received,
                          wallet_out_rows, meta, candidates, deferred, log):
+        received = self._without_crumbs(received, timestamp)
         non_base = [a for a in received
                     if not self.detector.is_excluded({"mint": a, **meta.get(a, {})})]
         log.append({"transaction_hash": tx_hash, "timestamp": timestamp, "wallet": wallet,

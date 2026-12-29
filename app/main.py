@@ -169,6 +169,20 @@ def _cross_chain_text(alert):
     )
 
 
+def _evm_source_text(alert):
+    return (
+        f"SOURCE WALLET PURCHASE ({alert['chain_name']})\n\n"
+        f"{_buy_time_text(alert.get('timestamp'))}"
+        f"Trader: {alert.get('source_name') or alert.get('trader')}\n"
+        f"EVM wallet: {alert['buyer_address']}\n"
+        f"Token: {alert.get('token_symbol') or 'Unknown'} on {alert['chain_name']}\n"
+        f"Token contract: {alert['token_address']}\n"
+        f"Amount received: {float(alert.get('token_amount') or 0):,.2f}\n"
+        f"Paid: ${float(alert['purchase_usd']):,.2f} ({alert.get('paid_with')})\n"
+        f"EVM tx: {alert['explorer']}"
+    )
+
+
 def _evm_linked_text(alert):
     link = alert.get("link") or {}
     return (
@@ -185,6 +199,32 @@ def _evm_linked_text(alert):
         f"Paid: ${float(alert['purchase_usd']):,.2f} ({alert.get('paid_with')})\n"
         f"EVM tx: {alert['explorer']}"
     )
+
+
+# Alerts that Telegram did not accept wait here and are sent again in the next scan
+# (added 29 Dec 2026; before, such an alert was marked as done and lost).
+UNSENT_FILE = "cache/unsent_alerts.json"
+UNSENT_MAX = 100
+
+
+def _load_unsent() -> list:
+    import json
+    try:
+        with open(UNSENT_FILE, encoding="utf-8") as fh:
+            return [(kind, alert) for kind, alert in json.load(fh)]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+def _save_unsent(items: list) -> None:
+    import json
+    import os
+    try:
+        os.makedirs(os.path.dirname(UNSENT_FILE), exist_ok=True)
+        with open(UNSENT_FILE, "w", encoding="utf-8") as fh:
+            json.dump(items[-UNSENT_MAX:], fh, default=str)
+    except OSError:
+        pass
 
 
 def _sent_back_text(a, names):
@@ -271,6 +311,8 @@ def _telegram_alert_core(alert):
         return _cross_chain_text(alert)
     if alert.get("alert_type") == "evm_linked":
         return _evm_linked_text(alert)
+    if alert.get("alert_type") == "evm_source":
+        return _evm_source_text(alert)
     header = {"source_funded": "SOURCE-FUNDED PURCHASE",
               "source_wallet": "SOURCE WALLET PURCHASE"}.get(
                   alert.get("alert_type"), "LINKED WALLET PURCHASE")
@@ -407,7 +449,7 @@ async def monitor_scan(payload: dict | None = None, db: Session = Depends(get_db
         alert.setdefault("buyer_name", f"{alert.get('trader')} EVM wallet")
     for key in ("alerts", "pending_confirmation", "historical_purchases"):
         for alert in report.get(key, []):
-            if alert.get("alert_type") not in ("cross_chain", "evm_linked"):
+            if alert.get("alert_type") not in ("cross_chain", "evm_linked", "evm_source"):
                 add_names(alert, names)
 
     saved_relationships = 0
@@ -536,7 +578,10 @@ async def monitor_scan(payload: dict | None = None, db: Session = Depends(get_db
             telegram_sent += 1
         except Exception as exc:
             telegram_errors.append({"group_buy": g["token"], "error": str(exc)})
-    for alert in (saved_alerts if settings.telegram_alerts_enabled else []):
+    # Alerts Telegram refused in an earlier scan are sent first, then the new ones.
+    unsent, still_unsent = _load_unsent() if settings.telegram_alerts_enabled else [], []
+    for alert in ([a for kind, a in unsent if kind == "buy"] + saved_alerts
+                  if settings.telegram_alerts_enabled else []):
         try:
             try:   # picture card like copyfomo (24 Dec 2026); old text if it can't be built
                 from app.alert_card import card
@@ -546,12 +591,14 @@ async def monitor_scan(payload: dict | None = None, db: Session = Depends(get_db
                 await send_message(_telegram_alert_text(alert))
             telegram_sent += 1
         except Exception as exc:
+            still_unsent.append(("buy", alert))
             telegram_errors.append({
                 "transaction_hash": alert["transaction_hash"],
                 "error": str(exc),
             })
 
-    for a in (sent_back if settings.telegram_alerts_enabled else []):
+    for a in ([x for kind, x in unsent if kind == "sent_back"] + sent_back
+              if settings.telegram_alerts_enabled else []):
         try:
             try:   # same picture design as buy alerts; plain text if it can't be built
                 from app.alert_card import sent_back_card
@@ -560,7 +607,10 @@ async def monitor_scan(payload: dict | None = None, db: Session = Depends(get_db
                 await send_message(_sent_back_text(a, names))
             telegram_sent += 1
         except Exception as exc:
+            still_unsent.append(("sent_back", a))
             telegram_errors.append({"transaction_hash": a["transaction_hash"], "error": str(exc)})
+    if settings.telegram_alerts_enabled:
+        _save_unsent(still_unsent)
     report["sent_back_alerts"] = sent_back
 
     report["offline_mode"] = offline

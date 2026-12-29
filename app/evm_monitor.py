@@ -22,6 +22,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from app.evm_adapter import EvmAdapter
+from app.transaction_purchase_detector import NEW_RULES_FROM, drop_crumbs
 
 def _fomo_handles() -> dict:
     """Trader name -> Fomo username. Kept in fomo_handles.json inside the
@@ -226,8 +227,13 @@ def linked_wallet_swaps(ev, wallet: dict, since: datetime, alchemy_key: str, off
         back = [t for t in uniq if t["direction"] == "in" and _money_unit(t)]
         if not paid or not got:
             continue
-        tokens = {(t.get("rawContract") or {}).get("address") for t in got}
         when = min(t["time"] for t in uniq)
+        amounts: dict = {}
+        for t in got:
+            token = (t.get("rawContract") or {}).get("address")
+            amounts[token] = amounts.get(token, 0.0) + float(t.get("value") or 0)
+        tokens = set(drop_crumbs(amounts) if when >= _t(NEW_RULES_FROM) else amounts)
+        got = [t for t in got if (t.get("rawContract") or {}).get("address") in tokens]
         usd, missing = 0.0, False
         for t in paid:
             pr = _unit_price(_money_unit(t), when, offline)
@@ -427,6 +433,39 @@ def scan_evm(db_path: str, alchemy_key: str, alerts_start: datetime | None, min_
                 report["historical_purchases"].append(alert)
             else:
                 report["alerts"].append(alert)
+        # ---- the trader's own EVM wallet: normal on-chain swaps -------------
+        # (added 29 Dec 2026) The part above only sees buys paid through the bridge.
+        # A buy paid with money already in the EVM wallet is one normal swap.
+        if no_evm:
+            continue
+        paid_by_bridge = {r["hash"] for r in receipts if r["uniqueId"] in used}
+        buys, hold = linked_wallet_swaps(ev, {"address": evm}, max(since, _t(NEW_RULES_FROM)),
+                                         alchemy_key, offline)
+        for h in hold:
+            if h["usd"] >= min_usd or h["reason"].startswith("no USD"):
+                report["on_hold"].append(dict(h, trader=name, time=h["time"].isoformat()))
+        for b in buys:
+            if b["tx"] in paid_by_bridge:
+                continue
+            report.setdefault("recent_buys", []).append({
+                "chain": b["chain"], "token_address": b["token_address"], "transaction_hash": b["tx"],
+                "buyer_address": evm, "trader": sol or name, "timestamp": b["time"].isoformat(),
+                "usd": b["usd"], "token_symbol": b["token_symbol"]})
+            if b["usd"] < min_usd:
+                continue
+            alert = {
+                "alert_type": "evm_source",
+                "chain": b["chain"], "chain_name": CHAIN_NAMES[b["chain"]],
+                "timestamp": b["time"].isoformat().replace("+00:00", "Z"),
+                "source_wallet": sol or evm, "trader": name, "buyer_address": evm,
+                "token_address": b["token_address"], "token_symbol": b["token_symbol"],
+                "token_amount": b["token_amount"], "purchase_usd": b["usd"], "total_spend_usd": b["usd"],
+                "paid_with": b["paid_with"], "transaction_hash": b["tx"],
+                "explorer": EXPLORERS[b["chain"]] + b["tx"], "hop_depth": 0,
+                "link": {"strength": "SOURCE WALLET"},
+            }
+            old = alerts_start and b["time"] < alerts_start
+            report["historical_purchases" if old else "alerts"].append(alert)
     # ---- bridge payments made by the traders' Solana LINKED wallets ---------
     # (added 22 Dec 2026 at the owner's request). Only STRONG/MEDIUM links
     # (money from the trader totalling $1,000+), only payments of

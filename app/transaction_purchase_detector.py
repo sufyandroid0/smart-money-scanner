@@ -50,6 +50,24 @@ BASE_TOKEN_IDS = {
 
 
 
+# Buys made after this moment follow the two rules added on 29 Dec 2026 (crumbs are
+# ignored; normal swaps in a trader's own EVM wallet count). Older buys keep the old
+# rules, so the change does not send a pile of late alerts.
+NEW_RULES_FROM = "2026-12-29T09:15:00Z"
+CRUMB = Decimal("0.001")
+
+
+def drop_crumbs(received: dict) -> dict:
+    """{asset: amount received in one swap} without leftover crumbs.
+
+    Some swaps also hand over a tiny bit (e.g. 0.000003) of a second coin. That made a
+    normal buy look like "several coins received", which is never alerted. A crumb is
+    less than 0.001 of a coin while at least 1 of another coin arrived."""
+    if len(received) < 2 or max(received.values()) < 1:
+        return received
+    return {asset: amount for asset, amount in received.items() if amount >= CRUMB}
+
+
 class TransactionPurchaseDetector:
     def __init__(self):
         self.excluded_symbols = set(BASE_SYMBOLS)

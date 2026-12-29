@@ -192,7 +192,7 @@ jobs:
           print("Database check: ok")
           PY
           files="smart_money.db evm_sources.json"
-          for f in known_labels.json sources_to_add.json HANDOVER.md CHANGES.txt fomo_handles.json cache/last_scan.log cache/.solana_paused_notified cache/followed_wallets.json cache/.last_scan_failed cache/.wallet_limit_warned cache/replay_checkpoint.pkl.gz; do
+          for f in known_labels.json sources_to_add.json HANDOVER.md CHANGES.txt fomo_handles.json cache/last_scan.log cache/.solana_paused_notified cache/followed_wallets.json cache/unsent_alerts.json cache/.last_scan_failed cache/.wallet_limit_warned cache/replay_checkpoint.pkl.gz; do
             [ -f "$f" ] && files="$files $f"
           done
           tar -cf - $files | gzip -1 > state.tar.gz
