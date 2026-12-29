@@ -56,9 +56,20 @@ def release(create=False, tag=TAG):
         "prerelease": True}).encode(), {"Content-Type": "application/json"})
 
 
-def assets(rel):
+def assets(rel, broken=False):
+    """Saved copies, oldest first. A stuck upload leaves a half-saved file behind (its state is
+    not "uploaded") that can't be downloaded: those are skipped, or listed with broken=True."""
     items = call("GET", f"{API}/repos/{REPO}/releases/{rel['id']}/assets?per_page=100") or []
-    return sorted((a for a in items if a["name"].startswith("state-")), key=lambda a: a["name"])
+    return sorted((a for a in items if a["name"].startswith("state-")
+                   and (a.get("state") != "uploaded") == broken), key=lambda a: a["name"])
+
+
+def remove(asset, why):
+    try:
+        call("DELETE", f"{API}/repos/{REPO}/releases/assets/{asset['id']}")
+        print(f"Removed {why} {asset['name']}")
+    except Exception as exc:   # tidying up must never fail a scan
+        print(f"Could not remove {why} {asset['name']}: {exc}")
 
 
 def download(out="state.tar.gz"):
@@ -103,22 +114,31 @@ def upload(path):
         return 1
     rel = release(create=True)
     size = os.path.getsize(path)
+    for old in assets(rel, broken=True):
+        remove(old, "half-saved copy")
     url = rel["upload_url"].split("{")[0] + f"?name={name}"
     for attempt in range(3):
+        # A normal upload takes about 30 seconds. Give up on a stuck one (under 100 KB/s for
+        # a minute, or 5 minutes in all) and try again, instead of hanging until the job is killed.
+        done = subprocess.run(["curl", "-fsS", "--http1.1", "--connect-timeout", "30", "--speed-limit", "100000",
+                               "--speed-time", "60", "--max-time", "300", "-o", os.devnull, "-X", "POST",
+                               "-T", path, "-H", f"Authorization: Bearer {TOKEN}",
+                               "-H", "Content-Type: application/octet-stream", "-H", "Expect:", url])
+        # Trust GitHub's own list, not curl: the copy must be complete.
         try:
-            with open(path, "rb") as fh:
-                call("POST", url, fh, {"Content-Type": "application/octet-stream",
-                                       "Content-Length": str(size)})
-            break
-        except Exception as exc:  # retry, then give up without deleting anything
-            print(f"Upload try {attempt + 1} failed: {exc}")
-            if attempt == 2:
-                return 1
-            time.sleep(10)
+            if any(x["name"] == name and x["size"] == size for x in assets(rel)):
+                break
+            for old in assets(rel, broken=True):
+                remove(old, "half-saved copy")
+        except Exception as exc:
+            print(f"Could not check the upload: {exc}")
+        print(f"Upload try {attempt + 1} failed (curl exit {done.returncode})")
+        if attempt == 2:
+            return 1   # nothing deleted: the last good copy stays
+        time.sleep(10)
     print(f"Saved {name} ({size / 1e6:.0f} MB)")
     for old in assets(rel)[:-KEEP]:
-        call("DELETE", f"{API}/repos/{REPO}/releases/assets/{old['id']}")
-        print(f"Removed old copy {old['name']}")
+        remove(old, "old copy")
     return 0
 
 
