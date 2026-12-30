@@ -474,6 +474,8 @@ def scan_evm(db_path: str, alchemy_key: str, alerts_start: datetime | None, min_
     # the Alchemy quota. They only feed link-finding: a wallet found this way is
     # then watched like any other EVM linked wallet.
     linked_untraced = []
+    from app.config import settings
+    excluded = {x.strip() for x in settings.excluded_wallets.split(",") if x.strip()}
     if find_links:
         for trader in cfg.get("traders", []):
             sol = trader.get("solana")
@@ -483,7 +485,7 @@ def scan_evm(db_path: str, alchemy_key: str, alerts_start: datetime | None, min_
                 "select to_address from wallet_relationships where source_wallet=? and chain='solana' "
                 "group by to_address having coalesce(sum(amount_usd),0) >= 1000", (sol,)).fetchall()
             for (lw,) in rows:
-                if lw == sol:
+                if lw == sol or lw in excluded:
                     continue
                 for p in _bridge_payments(db, lw, since, bridges):
                     if p["time"] < since or p["usd_missing"] or p["usd"] < min_link_usd:

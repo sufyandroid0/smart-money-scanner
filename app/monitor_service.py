@@ -369,7 +369,7 @@ class ArkhamMonitorService:
         return {
             "version": self.CHECKPOINT_VERSION, "sources": sorted(self.sources),
             "max_hops": self.max_hops, "time_last": str(time_last),
-            "min_link": str(min_link),
+            "min_link": str(min_link), "excluded": sorted(self._excluded()),
         }
 
     def _load_checkpoint(self, key, now):
@@ -683,11 +683,15 @@ class ArkhamMonitorService:
                         self._row_usd(item, tracked_amount), status=status,
                         symbol=meta[asset]["symbol"])
 
+    @staticmethod
+    def _excluded():
+        """Wallets the owner does not want followed."""
+        return {w.strip() for w in str(getattr(settings, "excluded_wallets", "")).split(",") if w.strip()}
+
     def _skip_reason(self, wallet, time_last):
         """Cheap checks (cached counts) before paying to download a wallet."""
-        excluded = {w.strip() for w in str(getattr(settings, "excluded_wallets", "")).split(",") if w.strip()}
-        if wallet in excluded:
-            return "excluded_by_user (suspected pump-and-dump / bundler)"
+        if wallet in self._excluded():
+            return "excluded_by_user"
         out_count = self.adapter.get_transfer_count(wallet, time_last, flow="out")
         if out_count is not None and out_count > self.BUSY_ADDRESS_OUT_TRANSFERS:
             return f"busy_address ({out_count} outgoing transfers)"

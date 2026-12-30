@@ -180,7 +180,8 @@ def unlock_added_sources():
     """Copy new traders from the locked file ci/added_sources.enc into sources_to_add.json.
 
     The file is encrypted with STATE_KEY, so the public repo shows no names or wallets.
-    Inside: {"wallets": [...same entries as sources_to_add.json...], "labels": {address: label}}.
+    Inside: {"wallets": [...same entries as sources_to_add.json...], "labels": {address: label},
+    "unfollow": [linked wallets the owner no longer wants followed]}.
     Entries that are already there are skipped, so the file can stay in the repo.
     """
     if not os.path.exists(ADDED_FILE) or not os.environ.get("STATE_KEY"):
@@ -196,6 +197,10 @@ def unlock_added_sources():
     if new is None:
         print("  warning: ci/added_sources.enc could not be unlocked; no traders added from it")
         return
+    if new.get("unfollow"):
+        from app.config import settings
+        settings.excluded_wallets = ",".join(
+            x for x in [settings.excluded_wallets, *new["unfollow"]] if x)
 
     def load(path, empty):
         if not os.path.exists(path):
