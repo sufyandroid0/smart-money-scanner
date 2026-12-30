@@ -261,7 +261,9 @@ def add_listed_sources():
             if w["evm"].lower() not in known:
                 cfg.setdefault("traders", []).append({
                     "name": w.get("label"), "solana": w["address"], "evm": w["evm"].lower(),
-                    "found_on": w.get("evm_found_on", "sources_to_add.json")})
+                    "found_on": w.get("evm_found_on", "sources_to_add.json"),
+                    # a second wallet pair of a trader who is already followed (see app/main.py)
+                    **{k: w[k] for k in ("same_as", "alerts_from") if w.get(k)}})
                 print(f"Added EVM wallet: {w.get('label')} {w['evm']}")
                 added = True
         if added:

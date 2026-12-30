@@ -201,6 +201,48 @@ def _evm_linked_text(alert):
     )
 
 
+def _merge_second_wallets(report, path=None):
+    """Second wallets of a trader who is already followed (added 30 Dec 2026).
+
+    Such a pair (Solana + EVM) is watched like a trader of its own, because its buys are
+    paid on Solana and arrive on an EVM chain. In evm_sources.json it carries
+    "same_as" (the trader's main Solana wallet) and "alerts_from" (when it was added):
+    - buys made before it was added are never alerted;
+    - for group and combined buys it counts as the same trader, not as a second person."""
+    import json
+    from app.evm_monitor import SOURCES_FILE
+    try:
+        with open(path or SOURCES_FILE, encoding="utf-8") as fh:
+            traders = json.load(fh).get("traders", [])
+    except (OSError, ValueError):
+        return
+    second = {t["solana"]: t for t in traders if t.get("same_as") and t.get("solana")}
+    if not second:
+        return
+
+    def too_old(key, when):
+        start = (second.get(key) or {}).get("alerts_from")
+        when, start = _parse_datetime(when), _parse_datetime(start)
+        return bool(when and start) and when < start
+
+    keep = []
+    for alert in report.get("alerts", []):
+        old = too_old(alert.get("source_wallet"), alert.get("timestamp"))
+        (report.setdefault("historical_purchases", []) if old else keep).append(alert)
+    report["alerts"] = keep
+    evm = report.get("evm") or {}
+    for box, name, key in ((report, "recent_purchases", "source_wallet"), (evm, "recent_buys", "trader")):
+        rows = []
+        for buy in box.get(name, []):
+            if too_old(buy.get(key), buy.get("timestamp")):
+                continue
+            if buy.get(key) in second:
+                buy = dict(buy, **{key: second[buy[key]]["same_as"]})
+            rows.append(buy)
+        if name in box:
+            box[name] = rows
+
+
 # Alerts that Telegram did not accept wait here and are sent again in the next scan
 # (added 29 Dec 2026; before, such an alert was marked as done and lost).
 UNSENT_FILE = "cache/unsent_alerts.json"
@@ -443,6 +485,7 @@ async def monitor_scan(payload: dict | None = None, db: Session = Depends(get_db
     except Exception as exc:  # must not stop the other alerts
         report.setdefault("cache_warnings", []).append(f"sent-back check failed: {exc}")
 
+    _merge_second_wallets(report)
     names = wallet_names(db)
     for alert in report.get("evm", {}).get("alerts", []) + report.get("evm", {}).get("historical_purchases", []):
         alert.setdefault("source_name", names.get(alert["source_wallet"]) or alert.get("trader"))

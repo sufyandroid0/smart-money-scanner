@@ -102,6 +102,8 @@ def _fields(alert, names):
         who = bname or (buyer[:4] + "…" + buyer[-4:])
         via = f"linked wallet {who} (hop {alert.get('hop_depth', '?')}" + \
               (f", {link['strength']}" if isinstance(link, dict) and link.get("strength") else "") + ")"
+    if "(linked wallet)" in trader:      # second wallet pair of a followed trader
+        via = via.replace("own ", "linked ", 1)
     size = alert.get("total_spend_usd") or alert.get("purchase_usd")
     return chain, trader, buyer, via, size
 

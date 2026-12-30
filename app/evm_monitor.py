@@ -311,6 +311,43 @@ def _bridge_payments(db: sqlite3.Connection, solana: str, since: datetime, bridg
     return sorted(pays.values(), key=lambda x: x["time"])
 
 
+JUNK_CHECK_FROM = "2026-12-30T06:19:00Z"     # older buys keep the old rule: no late alerts
+_TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+
+
+def _delivery_is_paid(ev, db, r, usd: float, offline: bool) -> bool:
+    """True if real money of about the buy's size moved in the transaction that delivered
+    this coin. Asked once per transaction (cheap receipt request), then remembered."""
+    db.execute("create table if not exists evm_paid_tx (chain text, tx text, top_usd real, "
+               "primary key (chain, tx))")
+    row = db.execute("select top_usd from evm_paid_tx where chain=? and tx=?",
+                     (r["chain"], r["hash"])).fetchone()
+    if row is None:
+        if offline:
+            return False
+        receipt = ev._call_raw(r["chain"], "eth_getTransactionReceipt", [r["hash"]])
+        if not receipt:
+            return False                         # not known: the buy stays on hold this time
+        top = 0.0
+        for entry in receipt.get("logs", []):
+            token = entry["address"].lower()
+            unit = REAL_MONEY.get(r["chain"], {}).get(token)
+            if not unit or len(entry["topics"]) != 3 or entry["topics"][0] != _TRANSFER:
+                continue
+            digits = 18
+            if unit == "USD":                    # USD coins have 18 decimals only on BNB Chain (and DAI)
+                digits = 18 if r["chain"] == "bnb" or token.startswith("0x6b1754") else 6
+            elif unit == "BTC":
+                digits = 18 if r["chain"] == "bnb" else 8
+            price = 1.0 if unit == "USD" else _unit_price(unit, r["time"], offline)
+            if price and entry["data"] not in ("", "0x"):
+                top = max(top, int(entry["data"], 16) / 10 ** digits * price)
+        db.execute("insert or replace into evm_paid_tx values (?,?,?)", (r["chain"], r["hash"], top))
+        db.commit()
+        row = (top,)
+    return 0.4 * usd <= row[0] <= 1.5 * usd
+
+
 def scan_evm(db_path: str, alchemy_key: str, alerts_start: datetime | None, min_usd: float,
              offline: bool = False, history_days: int = 2, min_link_usd: float = 1495.0,
              find_links: bool = True) -> dict:
@@ -379,6 +416,13 @@ def scan_evm(db_path: str, alchemy_key: str, alerts_start: datetime | None, min_
                     report["bridge_only"].append(dict(base, note="nothing arrived in the EVM wallet"))
                 continue
             resolved_by = None
+            if len(tokens) > 1 and big and p["usd"] and p["time"] >= _t(JUNK_CHECK_FROM):
+                # Junk airdrops often land in the same seconds. A real delivery has the
+                # buy's money inside its own transaction; an airdrop has none.
+                paid = [r for r in window if _delivery_is_paid(ev, db, r, p["usd"], offline)]
+                real = {(r["chain"], (r.get("rawContract") or {}).get("address")) for r in paid}
+                if len(real) == 1:
+                    tokens, window, resolved_by = real, paid, "money in the delivery"
             if len(tokens) > 1 and big:
                 # Ask fomoapi.io which of the candidate tokens is a real Fomo position.
                 held = _fomo_contracts(name, fomo_cache)
